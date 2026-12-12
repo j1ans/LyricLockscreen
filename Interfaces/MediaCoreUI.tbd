@@ -1,0 +1,12 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios, arm64e-ios ]
+install-name: '/System/Library/PrivateFrameworks/MediaCoreUI.framework/MediaCoreUI'
+exports:
+  - targets: [ arm64-ios, arm64e-ios ]
+    symbols: [ _$s11MediaCoreUI8BackdropO17CompositeRendererC8snapshot13configurationSo7UIImageCAC21SnapshotConfigurationV_tYaKFZ,
+               _$s11MediaCoreUI8BackdropO17CompositeRendererC8snapshot13configurationSo7UIImageCAC21SnapshotConfigurationV_tYaKFZTu,
+               _$s11MediaCoreUI8BackdropO17CompositeRendererCMa,
+               _$s11MediaCoreUI8BackdropO21SnapshotConfigurationV5image4size5scale6offset15traitCollectionAESo7UIImageCSg_So6CGSizeV0B8Graphics7CGFloatVSdSo07UITraitL0CtcfC,
+               _$s11MediaCoreUI8BackdropO21SnapshotConfigurationVMa ]
+...

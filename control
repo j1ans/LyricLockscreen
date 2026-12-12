@@ -1,0 +1,9 @@
+Package: com.rick.lyriclockscreen
+Name: LyricLockscreen
+Version: 0.3.5
+Architecture: iphoneos-arm
+Description: Apple Music 锁屏同步歌词、逐字高亮和译文，支持通知折叠。
+Maintainer: Rick
+Author: Rick
+Section: Tweaks
+Depends: firmware (>= 17.0), firmware (<< 18.0), mobilesubstrate (>= 0.9.5000)

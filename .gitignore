@@ -1,0 +1,13 @@
+.theos/
+packages/
+*.deb
+.DS_Store
+*.dSYM/
+__pycache__/
+*.pyc
+*.ipa
+*.ips
+*.ttml
+*.mov
+*.log
+LLNativeLyrics.[hm]
