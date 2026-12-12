@@ -5,6 +5,7 @@
 #import <os/log.h>
 #import "LLAppleLyrics.h"
 #import "LLLockScreenView.h"
+#import "LLBackdropOrder.h"
 #import "LLLyricsSurface.h"
 #import <QuartzCore/QuartzCore.h>
 #import "LLNowPlaying.h"
@@ -102,8 +103,10 @@ static NSOperation *LLRequestLyrics(NSString *catalogIdentifier, void (^completi
     if (!_artwork && track.artwork.length) [self acceptArtwork:track.artwork];
     if (changed && track && !_artwork) {
         NSUInteger generation = _generation;
-        LLReadNowPlayingArtwork(^(NSData *bytes) {
-            if (generation == self->_generation) [self acceptArtwork:bytes];
+        // Track transitions can precede the cover. Ask once for a complete
+        // now-playing record so the image and catalog ID always travel together.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (generation == self->_generation && !self->_artwork) [self->_player refresh];
         });
     }
     if (!track || !changed) return;
@@ -156,7 +159,6 @@ static NSOperation *LLRequestLyrics(NSString *catalogIdentifier, void (^completi
 @property (nonatomic, readonly) UIView *backgroundView;
 @property (nonatomic, readonly) UIView *backgroundContentView;
 @property (nonatomic, readonly) UIView *dateView;
-@property (nonatomic, readonly) UIView *wallpaperFloatingLayerContainerView;
 @end
 
 @interface CSCoverSheetViewController : UIViewController
@@ -186,6 +188,33 @@ static BOOL LLVisible(UIView *view) {
 static UIView *LLDirectSubview(UIView *host, UIView *view) {
     while (view && view.superview != host) view = view.superview;
     return view;
+}
+
+// Editing Lock Screen widgets can rebuild or reorder the direct children
+// without replacing the cover sheet itself. Only move our own view. Never
+// hide system wallpaper groups, which can also contain the clock or widgets.
+static void LLPlaceBelowControls(UIView *host, UIView *view, UIView *wallpaper,
+                                 UIView *clock, UIView *controls) {
+    NSArray<UIView *> *siblings = host.subviews;
+    NSUInteger count = 0, current = NSNotFound, bg = NSNotFound, date = NSNotFound, player = NSNotFound;
+    for (UIView *sibling in siblings) {
+        if (sibling == view) {
+            current = count;
+            continue;
+        }
+        if (sibling == wallpaper) bg = count;
+        if (sibling == clock) date = count;
+        if (sibling == controls) player = count;
+        ++count;
+    }
+    NSUInteger slot = LLBackdropSlot(count,bg,date,player);
+    if (slot == current) return;
+    if (slot == count) {
+        [host addSubview:view];
+    } else {
+        NSUInteger index = slot + (current < slot ? 1 : 0);
+        [host insertSubview:view belowSubview:siblings[index]];
+    }
 }
 
 static UIView *LLMediaPlatter(UIView *view, UIView *host, Class type, NSUInteger depth) {
@@ -272,13 +301,15 @@ static CGFloat LLLyricsTop(CSCoverSheetView *host, CSCoverSheetViewController *c
     NSUInteger _generation;
     NSUInteger _requestAttempts;
     __weak CSCoverSheetView *_host;
+    __weak CSCoverSheetView *_attachedHost;
     NSOperationQueue *_parseWork;
     LLArtworkBackdrop *_backdrop;
     LLLyricsSurface *_lyricsClip;
     NSURLSessionDataTask *_artworkTask;
     NSURL *_requestedArtwork;
-    __weak UIView *_wallpaperForeground;
-    CGFloat _wallpaperForegroundAlpha;
+    NSUInteger _layoutEpoch;
+    NSUInteger _layoutRetry;
+    BOOL _retryScheduled;
 }
 
 - (void)start {
@@ -324,11 +355,7 @@ static CGFloat LLLyricsTop(CSCoverSheetView *host, CSCoverSheetViewController *c
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             [self requestLyricsForGeneration:generation];
             if (generation != self->_generation || self->_artwork || !self->_track) return;
-            LLReadNowPlayingArtwork(^(NSData *data) {
-                if (generation != self->_generation || self->_artwork || !data.length) return;
-                self->_artwork = [UIImage imageWithData:LLThumbnail(data)];
-                [self layoutChanged:nil];
-            });
+            [self->_player refresh];
         });
     }
     if (!_artwork && track.artwork.length) {
@@ -450,10 +477,7 @@ static CGFloat LLLyricsTop(CSCoverSheetView *host, CSCoverSheetViewController *c
 }
 
 - (void)layoutChanged:(CSCoverSheetView *)host {
-    if (host && _host != host) {
-        _host = host;
-        _lastPlatterTime = 0;
-    }
+    if (host.window && host != _host && !_host.window) _host = host;
     if (_layoutScheduled) return;
     _layoutScheduled = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -462,12 +486,38 @@ static CGFloat LLLyricsTop(CSCoverSheetView *host, CSCoverSheetViewController *c
     });
 }
 
+- (void)retryUnsettledLayout {
+    static const int delays[] = {100,250,500};
+    if (_retryScheduled || _layoutRetry >= sizeof(delays)/sizeof(delays[0])) return;
+    NSUInteger epoch = _layoutEpoch;
+    _retryScheduled = YES;
+    int delay = delays[_layoutRetry++];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if (epoch != self->_layoutEpoch) return;
+        self->_retryScheduled = NO;
+        [self layoutChanged:nil];
+    });
+}
+
 - (void)updateLayout {
-    CSCoverSheetView *host = _host;
     Class managerClass = NSClassFromString(@"SBLockScreenManager");
     SBLockScreenManager *manager = [managerClass respondsToSelector:@selector(sharedInstance)] ?
         [managerClass sharedInstance] : nil;
     CSCoverSheetViewController *controller = manager.coverSheetViewController;
+    UIView *active = controller.viewIfLoaded;
+    if ([active isKindOfClass:NSClassFromString(@"CSCoverSheetView")] && active.window && active != _host) {
+        _host = (CSCoverSheetView *)active;
+    }
+    CSCoverSheetView *host = _host;
+    if (_attachedHost != host) {
+        _attachedHost = host;
+        _lastPlatterTime = 0;
+        _waitingForPlatter = NO;
+        _lastControls = CGRectZero;
+        ++_layoutEpoch;
+        _layoutRetry = 0;
+        _retryScheduled = NO;
+    }
     BOOL hasSurface = _track && host.window && CGRectGetWidth(host.bounds) < CGRectGetHeight(host.bounds);
     BOOL coverSheetVisible = hasSurface && manager.isLockScreenVisible;
     BOOL expanded = LLVisible(LLObject(host, @selector(backgroundContentView)));
@@ -488,7 +538,9 @@ static CGFloat LLLyricsTop(CSCoverSheetView *host, CSCoverSheetViewController *c
     // The notification list temporarily detaches the platter on transitions.
     // Hold its last valid geometry only for this short window.
     CFTimeInterval now = CACurrentMediaTime();
+    if (!platter) [self retryUnsettledLayout];
     if (platter) {
+        _layoutRetry = 0;
         _lastControls = controls;
         _lastPlatterTime = now;
     }
@@ -498,7 +550,9 @@ static CGFloat LLLyricsTop(CSCoverSheetView *host, CSCoverSheetViewController *c
         controls = _lastControls;
         if (!_waitingForPlatter) {
             _waitingForPlatter = YES;
+            NSUInteger epoch = _layoutEpoch;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,460*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                if (epoch != self->_layoutEpoch) return;
                 self->_waitingForPlatter = NO;
                 [self layoutChanged:nil];
             });
@@ -516,18 +570,17 @@ static CGFloat LLLyricsTop(CSCoverSheetView *host, CSCoverSheetViewController *c
     BOOL wantsLyrics = hasSpace && _lyrics;
     UIView *dateGroup = LLDirectSubview(host, LLObject(host, @selector(dateView)));
     UIView *background = LLDirectSubview(host, LLObject(host, @selector(backgroundView)));
-    BOOL wantsBackdrop = (dateGroup || background) && _artwork &&
-        (platter || (_backdrop.superview == host && _backdrop.alpha > 0));
+    UIView *controlsGroup = LLDirectSubview(host,platter);
+    BOOL holdingBackground = _backdrop.superview == host && _backdrop.alpha > 0 && dateGroup;
+    BOOL wantsBackdrop = (dateGroup || background) && _artwork && (platter || settling || holdingBackground);
     if (wantsBackdrop) {
         if (!_backdrop) {
             _backdrop = [[LLArtworkBackdrop alloc] initWithFrame:host.bounds];
             _backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             _backdrop.alpha = 0;
         }
-        if (_backdrop.superview != host) {
-            if (dateGroup) [host insertSubview:_backdrop belowSubview:dateGroup];
-            else [host insertSubview:_backdrop aboveSubview:background];
-        }
+        LLPlaceBelowControls(host,_backdrop,background,dateGroup,controlsGroup);
+        if (!CGRectEqualToRect(_backdrop.frame,host.bounds)) _backdrop.frame = host.bounds;
         [_backdrop setArtwork:_artwork musicBackground:_musicBackground];
     }
 
@@ -541,10 +594,8 @@ static CGFloat LLLyricsTop(CSCoverSheetView *host, CSCoverSheetViewController *c
             _lyricsClip.alpha = 0;
             _lyricsClip.hidden = YES;
         }
-        if (_lyricsClip.superview != surface) {
-            if (surface == host && dateGroup) [host insertSubview:_lyricsClip belowSubview:dateGroup];
-            else [surface addSubview:_lyricsClip];
-        }
+        if (surface == host) LLPlaceBelowControls(host,_lyricsClip,background,dateGroup,controlsGroup);
+        else if (_lyricsClip.superview != surface) [surface addSubview:_lyricsClip];
         CGRect frame = [host convertRect:CGRectMake(20, top, width - 40, bottom - top) toView:surface];
         BOOL dimmed = _dimmed || ([backlight respondsToSelector:@selector(screenIsOn)] && !backlight.screenIsOn);
         [_lyricsClip presentLyrics:_lyrics track:_track frame:frame dimmed:dimmed compact:compact];
@@ -565,20 +616,10 @@ static CGFloat LLLyricsTop(CSCoverSheetView *host, CSCoverSheetViewController *c
 }
 
 - (void)setBackdropVisible:(BOOL)visible {
-    UIView *floating = visible ? LLObject(_host, @selector(wallpaperFloatingLayerContainerView)) : nil;
-    if (floating && [floating isDescendantOfView:_backdrop]) floating = nil;
-    if (_wallpaperForeground != floating) {
-        _wallpaperForeground.alpha = _wallpaperForegroundAlpha;
-        _wallpaperForeground = floating;
-        _wallpaperForegroundAlpha = floating.alpha;
-    }
     CGFloat alpha = visible ? 1 : 0;
-    if (_backdrop.alpha == alpha && (!floating || floating.alpha == 0)) return;
+    if (_backdrop.alpha == alpha) return;
     [UIView animateWithDuration:0.23 delay:0 options:UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{
-        self->_backdrop.alpha = alpha;
-        floating.alpha = 0;
-    } completion:nil];
+                     animations:^{ self->_backdrop.alpha = alpha; } completion:nil];
 }
 
 - (void)setLyricsVisible:(BOOL)visible {
@@ -625,6 +666,12 @@ static LLMusicLyrics *LLMusic;
 - (void)layoutSubviews {
     %orig;
     [LLSpringBoard layoutChanged:self];
+}
+
+- (void)didAddSubview:(UIView *)view {
+    %orig;
+    if (![view isKindOfClass:LLArtworkBackdrop.class] && ![view isKindOfClass:LLLyricsSurface.class])
+        [LLSpringBoard layoutChanged:self];
 }
 
 - (void)setBackgroundContentView:(UIView *)content {

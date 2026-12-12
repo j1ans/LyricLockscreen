@@ -9,7 +9,6 @@ const char *LLSnapshotNotification = "com.rick.lyriclockscreen.lyrics.changed";
 
 extern void MRMediaRemoteRegisterForNowPlayingNotifications(dispatch_queue_t queue);
 extern void MRMediaRemoteGetNowPlayingInfo(dispatch_queue_t queue, void (^handler)(CFDictionaryRef));
-extern void MRMediaRemoteGetNowPlayingArtwork(dispatch_queue_t queue, void (^handler)(CFDataRef));
 
 static id LLMediaField(NSDictionary *info, NSString *suffix) {
     return info[[@"kMRMediaRemoteNowPlayingInfo" stringByAppendingString:suffix]];
@@ -41,12 +40,6 @@ static NSData *LLArtwork(id value) {
     dispatch_data_t mapped = dispatch_data_create_map((dispatch_data_t)value, &bytes, &length);
     __attribute__((objc_precise_lifetime)) dispatch_data_t owner = mapped;
     return owner && bytes && length ? [NSData dataWithBytes:bytes length:length] : nil;
-}
-
-void LLReadNowPlayingArtwork(void (^completion)(NSData *)) {
-    MRMediaRemoteGetNowPlayingArtwork(dispatch_get_main_queue(), ^(CFDataRef data) {
-        completion(LLArtwork((__bridge id)data));
-    });
 }
 
 static NSURL *LLCatalogArtworkURL(NSDictionary *info) {

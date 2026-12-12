@@ -84,6 +84,11 @@ jobs:
               "arm64 arm64e"|"arm64e arm64") ;;
               *) echo "Unexpected slices in $package: $slices" >&2; exit 1 ;;
             esac
+            xcrun nm -arch all -u "$tweak.dylib" > "$stage/imports.txt"
+            if grep -q '_MRMediaRemoteGetNowPlayingArtwork$' "$stage/imports.txt"; then
+              echo "Unexpected standalone artwork request in $package" >&2
+              exit 1
+            fi
             cp "$package" "$RUNNER_TEMP/verified-debs/"
           done
 

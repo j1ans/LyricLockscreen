@@ -42,6 +42,5 @@ FOUNDATION_EXPORT NSURL * _Nullable LLMusicApplicationBundleURL(void);
 FOUNDATION_EXPORT NSURL * _Nullable LLMusicApplicationFrameworkURL(void);
 #endif
 FOUNDATION_EXPORT NSData * _Nullable LLThumbnail(NSData * _Nullable data);
-FOUNDATION_EXPORT void LLReadNowPlayingArtwork(void (^completion)(NSData * _Nullable artwork));
 
 NS_ASSUME_NONNULL_END
